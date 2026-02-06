@@ -17,12 +17,20 @@ import { ToolHandlers } from "./handlers.js";
 
 class ContextMcpServer {
     private server: Server;
-    private context: Context;
+    private context: Context | null;
     private snapshotManager: SnapshotManager;
-    private syncManager: SyncManager;
-    private toolHandlers: ToolHandlers;
+    private syncManager: SyncManager | null;
+    private toolHandlers: ToolHandlers | null;
+    private config: ContextMcpConfig;
+    private embedding: any;
 
     constructor(config: ContextMcpConfig) {
+        this.config = config;
+        this.context = null;
+        this.syncManager = null;
+        this.toolHandlers = null;
+        this.snapshotManager = new SnapshotManager();
+
         this.server = new Server(
             {
                 name: config.name,
@@ -39,30 +47,41 @@ class ContextMcpServer {
         console.log(`[EMBEDDING] Initializing embedding provider: ${config.embeddingProvider}`);
         console.log(`[EMBEDDING] Using model: ${config.embeddingModel}`);
 
-        const embedding = createEmbeddingInstance(config);
-        logEmbeddingProviderInfo(config, embedding);
-
-        // Initialize PostgreSQL vector database
-        const vectorDatabase = new PostgresVectorDatabase({
-            host: config.postgresHost,
-            port: config.postgresPort,
-            database: config.postgresDatabase,
-            user: config.postgresUser,
-            password: config.postgresPassword
-        });
-
-        // Initialize context with PostgreSQL
-        this.context = new Context({
-            embedding,
-            vectorDatabase
-        });
-
-        // Initialize managers
-        this.snapshotManager = new SnapshotManager();
-        this.syncManager = new SyncManager(this.context, this.snapshotManager);
-        this.toolHandlers = new ToolHandlers(this.context, this.snapshotManager);
+        this.embedding = createEmbeddingInstance(config);
+        logEmbeddingProviderInfo(config, this.embedding);
 
         this.setupHandlers();
+    }
+
+    private initializeContext(): void {
+        if (this.context) return;
+
+        try {
+            // Initialize PostgreSQL vector database
+            const vectorDatabase = new PostgresVectorDatabase({
+                host: this.config.postgresHost,
+                port: this.config.postgresPort,
+                database: this.config.postgresDatabase,
+                user: this.config.postgresUser,
+                password: this.config.postgresPassword
+            });
+
+            // Initialize context with PostgreSQL
+            this.context = new Context({
+                embedding: this.embedding,
+                vectorDatabase
+            });
+
+            // Initialize managers
+            this.syncManager = new SyncManager(this.context, this.snapshotManager);
+            this.toolHandlers = new ToolHandlers(this.context, this.snapshotManager);
+
+            console.log(`[MCP] PostgreSQL connection successful`);
+        } catch (error: any) {
+            const errorMessage = error.message || String(error);
+            console.warn(`[MCP] PostgreSQL connection failed: ${errorMessage}`);
+            throw new Error(`Database connection failed: ${errorMessage}`);
+        }
     }
 
     private setupHandlers(): void {
@@ -105,6 +124,15 @@ class ContextMcpServer {
 
         this.server.setRequestHandler(CallToolRequestSchema, async (request) => {
             const { name, arguments: args } = request.params;
+
+            // Initialize context on first tool call
+            if (!this.context) {
+                this.initializeContext();
+            }
+
+            if (!this.toolHandlers) {
+                throw new Error("Tool handlers not initialized");
+            }
 
             switch (name) {
                 case "add_codebase":
